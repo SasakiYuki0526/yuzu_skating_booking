@@ -31,6 +31,12 @@ function getLocalTodayString() {
     return `${y}-${m}-${d}`;
 }
 
+function autoResizeTextarea(textarea) {
+    if (!textarea) return;
+    textarea.style.height = 'auto';
+    textarea.style.height = `${textarea.scrollHeight}px`;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     const appContainer = document.getElementById('students-app');
 
@@ -441,13 +447,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>
                     <span class="log-type-badge">${log.lessonType || '課程'}</span>
                 </div>
-                <textarea class="log-content-input" data-id="${log.id}" rows="2" placeholder="填寫本堂上課情形、動作表現或下次重點...">${log.content || ''}</textarea>
+                <textarea class="log-content-input" data-id="${log.id}" placeholder="填寫本堂上課情形、動作表現或下次重點...">${log.content || ''}</textarea>
                 <div class="log-card-footer">
                     <button type="button" class="small-btn save-log-btn" data-id="${log.id}">儲存情形</button>
                     <button type="button" class="small-btn del-btn delete-log-btn" data-id="${log.id}">刪除</button>
                 </div>
             `;
             lessonLogsContainer.appendChild(card);
+        });
+
+        // 讓每筆上課情形輸入框依內容自動撐開，完整顯示所有文字
+        lessonLogsContainer.querySelectorAll('.log-content-input').forEach(textarea => {
+            autoResizeTextarea(textarea);
+            textarea.addEventListener('input', () => autoResizeTextarea(textarea));
         });
 
         document.querySelectorAll('.save-log-btn').forEach(btn => {
