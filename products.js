@@ -1,11 +1,11 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-import {
-    getFirestore,
-    collection,
-    addDoc,
-    deleteDoc,
-    doc,
-    onSnapshot,
+import { 
+    getFirestore, 
+    collection, 
+    addDoc, 
+    deleteDoc, 
+    doc, 
+    onSnapshot, 
     updateDoc,
     query,
     orderBy
@@ -24,7 +24,75 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 分鐘逾時登出
+const ADMIN_AUTH_KEY = 'skatingAdminAuth';
+const ADMIN_LAST_ACTIVE_KEY = 'skatingAdminLastActive';
+
 document.addEventListener('DOMContentLoaded', () => {
+    let idleTimerId = null;
+
+    function forceLogoutAndRedirect(showMessage = false) {
+        if (idleTimerId) {
+            clearTimeout(idleTimerId);
+            idleTimerId = null;
+        }
+        sessionStorage.setItem(ADMIN_AUTH_KEY, 'false');
+        sessionStorage.removeItem(ADMIN_LAST_ACTIVE_KEY);
+        if (showMessage) {
+            alert("您已閒置超過 5 分鐘，系統已自動登出，將返回預約頁面。");
+        }
+        window.location.href = 'index.html';
+    }
+
+    function resetIdleTimer() {
+        if (idleTimerId) {
+            clearTimeout(idleTimerId);
+        }
+        sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
+        idleTimerId = setTimeout(() => {
+            forceLogoutAndRedirect(true);
+        }, IDLE_TIMEOUT_MS);
+    }
+
+    // 檢查管理員登入狀態與是否已逾時
+    let authed = sessionStorage.getItem(ADMIN_AUTH_KEY) === 'true';
+    const lastActive = Number(sessionStorage.getItem(ADMIN_LAST_ACTIVE_KEY) || '0');
+    if (authed && lastActive && (Date.now() - lastActive) >= IDLE_TIMEOUT_MS) {
+        authed = false;
+        sessionStorage.setItem(ADMIN_AUTH_KEY, 'false');
+        sessionStorage.removeItem(ADMIN_LAST_ACTIVE_KEY);
+    }
+
+    if (!authed) {
+        const pwd = prompt("請先輸入管理者密碼以使用商品與交易管理系統：");
+        if (pwd === "101010") {
+            sessionStorage.setItem(ADMIN_AUTH_KEY, 'true');
+            sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
+            authed = true;
+        } else {
+            alert("未通過管理員驗證，將返回預約頁面。");
+            window.location.href = 'index.html';
+            return;
+        }
+    }
+
+    resetIdleTimer();
+
+    ['pointerdown', 'keydown', 'scroll', 'touchstart', 'wheel'].forEach(evtName => {
+        window.addEventListener(evtName, resetIdleTimer, { passive: true });
+    });
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            const latestActive = Number(sessionStorage.getItem(ADMIN_LAST_ACTIVE_KEY) || '0');
+            if (latestActive && (Date.now() - latestActive) >= IDLE_TIMEOUT_MS) {
+                forceLogoutAndRedirect(true);
+            } else {
+                resetIdleTimer();
+            }
+        }
+    });
+
     const backBtn = document.getElementById('back-to-admin-btn');
     const addProductForm = document.getElementById('add-product-form');
     const prodFormTitle = document.getElementById('prod-form-title');
@@ -34,35 +102,35 @@ document.addEventListener('DOMContentLoaded', () => {
     const productListContainer = document.getElementById('product-list-container');
     const filterTagSelect = document.getElementById('filter-tag-select');
     const tagSuggestions = document.getElementById('tag-suggestions');
-
+    
     const transProductSelect = document.getElementById('trans-product-select');
     const transItemQtyInput = document.getElementById('trans-item-qty');
     const addTransItemBtn = document.getElementById('add-trans-item-btn');
     const currentTransItemsBox = document.getElementById('current-trans-items');
     const addTransactionForm = document.getElementById('add-transaction-form');
-
+    
     const transactionTableBody = document.getElementById('transaction-table-body');
     const transactionTableFoot = document.getElementById('transaction-table-foot');
     const calcSellTotalEl = document.getElementById('calc-sell-total');
     const calcCoachTotalEl = document.getElementById('calc-coach-total');
 
     let productsMap = {};
-    let allProductsList = []; // 暫存完整商品陣列供標籤篩選
+    let allProductsList = [];
     let currentSelectedItems = [];
 
     if (backBtn) {
         backBtn.addEventListener('click', () => {
+            sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
             window.location.href = 'index.html';
         });
     }
 
-    // 渲染商品列表（支援標籤篩選）
     function renderProductList() {
         const selectedTag = filterTagSelect ? filterTagSelect.value : 'ALL';
         productListContainer.innerHTML = '';
 
-        const filtered = selectedTag === 'ALL'
-            ? allProductsList
+        const filtered = selectedTag === 'ALL' 
+            ? allProductsList 
             : allProductsList.filter(p => (p.tag || '未分類') === selectedTag);
 
         if (filtered.length === 0) {
@@ -73,7 +141,7 @@ document.addEventListener('DOMContentLoaded', () => {
         filtered.forEach((p) => {
             const tagBadge = p.tag ? `<span class="product-tag-badge">${p.tag}</span>` : '';
             const noteBadge = p.note ? `<span class="product-row-note">📝 ${p.note}</span>` : '';
-
+            
             const rowItem = document.createElement('div');
             rowItem.className = 'product-row-item';
             rowItem.innerHTML = `
@@ -93,7 +161,6 @@ document.addEventListener('DOMContentLoaded', () => {
             productListContainer.appendChild(rowItem);
         });
 
-        // 綁定編輯商品按鈕
         document.querySelectorAll('.edit-prod-row-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 const id = e.target.getAttribute('data-id');
@@ -113,7 +180,6 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         });
 
-        // 綁定刪除商品按鈕
         document.querySelectorAll('.del-prod-row-btn').forEach(btn => {
             btn.addEventListener('click', async (e) => {
                 const id = e.target.getAttribute('data-id');
@@ -132,7 +198,6 @@ document.addEventListener('DOMContentLoaded', () => {
         filterTagSelect.addEventListener('change', renderProductList);
     }
 
-    // 更新本次交易的試算金額與清單畫面
     function renderCurrentTransactionItems() {
         if (currentSelectedItems.length === 0) {
             currentTransItemsBox.innerHTML = `<span style="color: #a0aec0; font-size: 0.85rem; padding: 4px;">尚未加入商品</span>`;
@@ -170,7 +235,6 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 點擊「加入」按鈕將下拉選單商品加入本次交易
     if (addTransItemBtn) {
         addTransItemBtn.addEventListener('click', () => {
             const pId = transProductSelect.value;
@@ -201,7 +265,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 1. 新增或更新商品（含標籤與備註）
+    // 1. 新增或更新商品
     if (addProductForm) {
         addProductForm.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -247,7 +311,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     return;
                 }
                 const reader = new FileReader();
-                reader.onload = function (event) {
+                reader.onload = function(event) {
                     saveProduct(event.target.result);
                 };
                 reader.readAsDataURL(file);
@@ -320,7 +384,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 3. 即時監聽商品資料（支援下拉選單依「標籤」分組並依「名稱」排序）
+    // 3. 即時監聽商品資料
     onSnapshot(query(collection(db, "products"), orderBy("createdAt", "desc")), (snapshot) => {
         productsMap = {};
         allProductsList = [];
@@ -337,22 +401,18 @@ document.addEventListener('DOMContentLoaded', () => {
             uniqueTags.add(p.tag || '未分類');
         });
 
-        // 💡 針對交易紀錄的商品下拉選單進行雙重排序：先比對標籤，同標籤再比對名稱
         const sortedForSelect = [...allProductsList].sort((a, b) => {
             const tagA = a.tag || '未分類';
             const tagB = b.tag || '未分類';
-
-            // 讓「未分類」排在最後面，其餘標籤依中文筆畫/字母排序
+            
             if (tagA !== tagB) {
                 if (tagA === '未分類') return 1;
                 if (tagB === '未分類') return -1;
                 return tagA.localeCompare(tagB, 'zh-Hant');
             }
-            // 同標籤底下，依商品名稱排序
             return a.name.localeCompare(b.name, 'zh-Hant');
         });
 
-        // 重新渲染交易商品下拉選單（搭配 <optgroup> 標籤分組）
         transProductSelect.innerHTML = '<option value="">-- 請選擇商品 --</option>';
         const groupedByTag = {};
         sortedForSelect.forEach(p => {
@@ -376,7 +436,6 @@ document.addEventListener('DOMContentLoaded', () => {
             transProductSelect.appendChild(optGroup);
         });
 
-        // 動態更新左側列表的篩選選單與輸入建議
         if (filterTagSelect) {
             filterTagSelect.innerHTML = '<option value="ALL">全部標籤</option>';
             Array.from(uniqueTags).sort((a, b) => a.localeCompare(b, 'zh-Hant')).forEach(t => {
