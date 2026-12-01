@@ -565,3 +565,28 @@ body.admin-mode .slot-card.booked .admin-actions {
 .hidden {
     display: none !important;
 }
+
+.fc-daygrid-event.custom-outline-event {
+    background-color: #ffffff !important;
+    border-width: 1.5px !important;
+    border-style: solid !important;
+    border-radius: 6px !important;
+    padding: 1px 6px !important;
+    font-weight: 600;
+}
+
+.fc-daygrid-event.custom-outline-event .fc-event-main {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    text-align: center;
+}
+
+.fc-daygrid-event.custom-outline-event .fc-event-title {
+    width: 100%;
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
