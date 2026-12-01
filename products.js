@@ -461,7 +461,7 @@ document.addEventListener('DOMContentLoaded', () => {
         renderProductList();
     });
 
-    // 4. 即時監聽交易紀錄明細
+    // 4. 即時監聽交易紀錄明細（教練價隨商品編輯即時同步與重算）
     onSnapshot(query(collection(db, "transactions"), orderBy("date", "desc")), (snapshot) => {
         transactionTableBody.innerHTML = '';
         transactionTableFoot.innerHTML = '';
@@ -478,7 +478,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const t = docSnap.data();
             const tId = docSnap.id;
 
-            const itemsList = t.items || [{
+            const rawItems = t.items || [{
+                productId: t.productId || "",
                 productName: t.productName,
                 productImage: t.productImage,
                 sellPrice: t.sellPrice,
@@ -486,13 +487,34 @@ document.addEventListener('DOMContentLoaded', () => {
                 quantity: 1
             }];
 
-            const rowSellTotal = t.totalSellPrice !== undefined ? t.totalSellPrice : (t.sellPrice || 0);
-            const rowCoachTotal = t.totalCoachPrice !== undefined ? t.totalCoachPrice : (t.coachPrice || 0);
+            let rowCoachTotal = 0;
+
+            const enrichedItems = rawItems.map(item => {
+                const qty = Number(item.quantity || 1);
+                const sellPrice = Number(item.sellPrice || 0);
+                const liveProd = item.productId ? productsMap[item.productId] : null;
+                const coachPrice = (liveProd && liveProd.coachPrice !== undefined && liveProd.coachPrice !== null)
+                    ? Number(liveProd.coachPrice)
+                    : Number(item.coachPrice || 0);
+
+                rowCoachTotal += coachPrice * qty;
+
+                return {
+                    ...item,
+                    quantity: qty,
+                    sellPrice,
+                    coachPrice
+                };
+            });
+
+            const rowSellTotal = t.totalSellPrice !== undefined
+                ? Number(t.totalSellPrice)
+                : enrichedItems.reduce((sum, it) => sum + it.sellPrice * it.quantity, 0);
 
             grandTotalSell += rowSellTotal;
             grandTotalCoach += rowCoachTotal;
 
-            const itemsHtml = itemsList.map(item => `
+            const itemsHtml = enrichedItems.map(item => `
                 <div class="trans-item-row">
                     <img src="${item.productImage || ''}" alt="" onerror="this.src='https://via.placeholder.com/32?text=Img'">
                     <span>${item.productName} × ${item.quantity} <span style="color:#718096;">(售$${item.sellPrice}/教$${item.coachPrice})</span></span>
