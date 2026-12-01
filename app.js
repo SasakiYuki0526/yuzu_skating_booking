@@ -1,13 +1,13 @@
-// app.js - 完整最終整合版（含完整區間不開放時段、團體課、姓名隱私遮罩、薪資CSV匯出、學員上課紀錄自動同步）
+// app.js - 完整最終整合版（含完整區間不開放時段、團體課、姓名隱私遮罩、薪資CSV匯出、學員上課紀錄自動同步、5分鐘閒置逾時登出、跨天日程自選顏色）
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-import {
-    getFirestore,
-    collection,
-    addDoc,
-    updateDoc,
-    deleteDoc,
-    doc,
-    onSnapshot,
+import { 
+    getFirestore, 
+    collection, 
+    addDoc, 
+    updateDoc, 
+    deleteDoc, 
+    doc, 
+    onSnapshot, 
     writeBatch,
     query,
     where,
@@ -33,8 +33,13 @@ const db = getFirestore(app);
 // ==========================================
 // 2. 全域狀態管理與輔助函式
 // ==========================================
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 分鐘逾時登出
+const ADMIN_AUTH_KEY = 'skatingAdminAuth';
+const ADMIN_LAST_ACTIVE_KEY = 'skatingAdminLastActive';
+
 let allScheduleData = {};
 let fullBookingDates = new Set();
+let allCalendarEvents = [];
 let isAdmin = false;
 let currentBookingSlotId = null;
 
@@ -70,6 +75,17 @@ function minutesToTimeString(minutes) {
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function addDaysToDateString(dateStr, daysToAdd) {
+    if (!dateStr) return '';
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    dt.setDate(dt.getDate() + daysToAdd);
+    const ny = dt.getFullYear();
+    const nm = String(dt.getMonth() + 1).padStart(2, '0');
+    const nd = String(dt.getDate()).padStart(2, '0');
+    return `${ny}-${nm}-${nd}`;
 }
 
 // ==========================================
@@ -117,13 +133,40 @@ document.addEventListener('DOMContentLoaded', () => {
     const adminModalCloseBtn = document.getElementById('admin-modal-close-btn');
 
     // ==========================================
-    // 管理者登入狀態同步函式
+    // 管理者登入狀態與 5 分鐘閒置逾時登出模組
     // ==========================================
-    function applyAdminState(loggedIn, shouldRender = true) {
+    let idleTimerId = null;
+
+    function clearIdleTimer() {
+        if (idleTimerId) {
+            clearTimeout(idleTimerId);
+            idleTimerId = null;
+        }
+    }
+
+    function handleIdleTimeout() {
+        if (!isAdmin) return;
+        applyAdminState(false, true, false);
+        alert("您已閒置超過 5 分鐘，系統已自動登出管理員模式。");
+    }
+
+    function resetIdleTimer() {
+        clearIdleTimer();
+        if (!isAdmin) return;
+        sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
+        idleTimerId = setTimeout(handleIdleTimeout, IDLE_TIMEOUT_MS);
+    }
+
+    function applyAdminState(loggedIn, shouldRender = true, updateActivity = true) {
         isAdmin = Boolean(loggedIn);
-        sessionStorage.setItem('skatingAdminAuth', isAdmin ? 'true' : 'false');
 
         if (isAdmin) {
+            sessionStorage.setItem(ADMIN_AUTH_KEY, 'true');
+            if (updateActivity) {
+                sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
+            }
+            resetIdleTimer();
+
             if (adminToggleBtn) {
                 adminToggleBtn.textContent = "🔓 管理者已登入";
                 adminToggleBtn.classList.add('unlocked');
@@ -133,6 +176,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (floatingProductsBtn) floatingProductsBtn.classList.remove('hidden');
             if (floatingStudentsBtn) floatingStudentsBtn.classList.remove('hidden');
         } else {
+            clearIdleTimer();
+            sessionStorage.setItem(ADMIN_AUTH_KEY, 'false');
+            sessionStorage.removeItem(ADMIN_LAST_ACTIVE_KEY);
+
             if (adminToggleBtn) {
                 adminToggleBtn.textContent = "🔒 管理員登入";
                 adminToggleBtn.classList.remove('unlocked');
@@ -148,12 +195,32 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    ['pointerdown', 'keydown', 'scroll', 'touchstart', 'wheel'].forEach(evtName => {
+        window.addEventListener(evtName, () => {
+            if (isAdmin) {
+                resetIdleTimer();
+            }
+        }, { passive: true });
+    });
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && isAdmin) {
+            const lastActive = Number(sessionStorage.getItem(ADMIN_LAST_ACTIVE_KEY) || '0');
+            if (lastActive && (Date.now() - lastActive) >= IDLE_TIMEOUT_MS) {
+                handleIdleTimeout();
+            } else {
+                resetIdleTimer();
+            }
+        }
+    });
+
     if (floatingProductsBtn) {
         floatingProductsBtn.addEventListener('click', () => {
             if (!isAdmin) {
                 alert("請先登入管理員！");
                 return;
             }
+            sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
             window.location.href = 'products.html';
         });
     }
@@ -164,7 +231,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert("請先登入管理員！");
                 return;
             }
+            sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
             window.location.href = 'students.html';
+        });
+    }
+
+    const adminLogoutBtn = document.getElementById('admin-logout-btn');
+    if (adminLogoutBtn) {
+        adminLogoutBtn.addEventListener('click', () => {
+            applyAdminState(false, true, false);
         });
     }
 
@@ -276,7 +351,7 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         height: 'auto',
         selectable: true,
-        dateClick: function (info) {
+        dateClick: function(info) {
             selectedDate = info.dateStr;
             if (inputDate) inputDate.value = selectedDate;
             renderRightSlots(selectedDate);
@@ -289,22 +364,192 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
         },
-        dayCellDidMount: function (info) {
+        dayCellDidMount: function(info) {
             const d = info.date;
             const year = d.getFullYear();
             const month = String(d.getMonth() + 1).padStart(2, '0');
             const day = String(d.getDate()).padStart(2, '0');
             const dateStr = `${year}-${month}-${day}`;
-
+            
             renderCellDots(info.el, dateStr);
         }
     });
 
     calendar.render();
 
-    // 還原先前同分頁已驗證的管理員狀態
-    if (sessionStorage.getItem('skatingAdminAuth') === 'true') {
-        applyAdminState(true, false);
+    // ==========================================
+    // 跨天日程設定（支援自選顏色）與 FullCalendar 連動
+    // ==========================================
+    let calendarEventSource = null;
+    const presetColors = [
+        { label: '海洋藍', value: '#3182ce' },
+        { label: '珊瑚橘', value: '#dd6b20' },
+        { label: '草木綠', value: '#2f855a' },
+        { label: '紫羅蘭', value: '#6b46c1' },
+        { label: '莓果紅', value: '#c53030' },
+        { label: '石板灰', value: '#4a5568' }
+    ];
+
+    let multiDaySection = document.getElementById('multi-day-event-section');
+    if (!multiDaySection && adminPanel) {
+        multiDaySection = document.createElement('div');
+        multiDaySection.id = 'multi-day-event-section';
+        multiDaySection.style.cssText = 'margin-top: 16px; padding-top: 14px; border-top: 1px dashed #cbd5e0;';
+        multiDaySection.innerHTML = `
+            <h4 style="margin: 0 0 8px 0; font-size: 0.95rem; color: #2d3748;">🗓️ 跨天日程設定（如出國、賽事）</h4>
+            <div id="multi-day-event-form" style="display: flex; flex-direction: column; gap: 8px;">
+                <input type="text" id="event-title-input" placeholder="日程名稱（例：12/7-10 出國）" style="width: 100%; padding: 7px 10px; border: 1px solid #cbd5e0; border-radius: 6px; font-size: 0.9rem; box-sizing: border-box;">
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <label style="font-size: 0.82rem; color: #4a5568; flex: 1;">
+                        開始日：
+                        <input type="date" id="event-start-date" style="width: 100%; padding: 6px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box;">
+                    </label>
+                    <label style="font-size: 0.82rem; color: #4a5568; flex: 1;">
+                        結束日：
+                        <input type="date" id="event-end-date" style="width: 100%; padding: 6px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box;">
+                    </label>
+                </div>
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <span style="font-size: 0.82rem; color: #4a5568;">標籤顏色：</span>
+                        <input type="color" id="event-color-picker" value="#3182ce" style="width: 34px; height: 28px; padding: 0; border: 1px solid #cbd5e0; border-radius: 4px; cursor: pointer; background: #fff;">
+                    </div>
+                    <div id="event-color-swatches" style="display: flex; gap: 5px; align-items: center;">
+                        ${presetColors.map(c => `<button type="button" class="event-color-swatch" data-color="${c.value}" title="${c.label}" style="width: 18px; height: 18px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px #cbd5e0; background: ${c.value}; cursor: pointer; padding: 0;"></button>`).join('')}
+                    </div>
+                </div>
+                <button type="button" id="add-multi-day-event-btn" class="submit-btn" style="background: #3182ce; width: 100%;">＋ 新增跨天日程</button>
+            </div>
+            <div id="multi-day-event-list" style="margin-top: 10px; display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto;"></div>
+        `;
+        adminPanel.appendChild(multiDaySection);
+    }
+
+    const eventTitleInput = document.getElementById('event-title-input');
+    const eventStartInput = document.getElementById('event-start-date');
+    const eventEndInput = document.getElementById('event-end-date');
+    const eventColorPicker = document.getElementById('event-color-picker');
+    const addMultiDayEventBtn = document.getElementById('add-multi-day-event-btn');
+    const multiDayEventListEl = document.getElementById('multi-day-event-list');
+
+    if (eventStartInput && !eventStartInput.value) eventStartInput.value = selectedDate;
+    if (eventEndInput && !eventEndInput.value) eventEndInput.value = selectedDate;
+
+    multiDaySection?.querySelectorAll('.event-color-swatch').forEach(swatch => {
+        swatch.addEventListener('click', () => {
+            const chosen = swatch.getAttribute('data-color');
+            if (eventColorPicker && chosen) {
+                eventColorPicker.value = chosen;
+            }
+        });
+    });
+
+    function syncFullCalendarEvents() {
+        const fcEvents = allCalendarEvents.map(ev => {
+            const color = ev.color || '#3182ce';
+            return {
+                id: ev.id,
+                title: ev.title,
+                start: ev.startDate,
+                end: addDaysToDateString(ev.endDate, 1),
+                allDay: true,
+                backgroundColor: color,
+                borderColor: color,
+                textColor: '#ffffff'
+            };
+        });
+
+        if (calendarEventSource) {
+            calendarEventSource.remove();
+            calendarEventSource = null;
+        }
+        calendarEventSource = calendar.addEventSource(fcEvents);
+    }
+
+    function renderAdminMultiDayList() {
+        if (!multiDayEventListEl) return;
+        multiDayEventListEl.innerHTML = '';
+
+        if (allCalendarEvents.length === 0) {
+            multiDayEventListEl.innerHTML = `<p style="font-size: 0.8rem; color: #718096; margin: 0;">尚無跨天日程</p>`;
+            return;
+        }
+
+        const sorted = [...allCalendarEvents].sort((a, b) => a.startDate.localeCompare(b.startDate));
+        sorted.forEach(ev => {
+            const color = ev.color || '#3182ce';
+            const row = document.createElement('div');
+            row.style.cssText = `display: flex; justify-content: space-between; align-items: center; background: #f7fafc; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; border-left: 4px solid ${color};`;
+            row.innerHTML = `
+                <div>
+                    <span style="display:inline-block; width:9px; height:9px; border-radius:50%; background:${color}; margin-right:5px;"></span>
+                    <strong>${ev.title}</strong>
+                    <span style="color: #718096; margin-left: 6px;">(${ev.startDate} ~ ${ev.endDate})</span>
+                </div>
+                <button type="button" class="del-multi-event-btn" data-id="${ev.id}" style="background: #fed7d7; color: #c53030; border: none; border-radius: 4px; padding: 2px 8px; cursor: pointer; font-size: 0.78rem;">刪除</button>
+            `;
+            multiDayEventListEl.appendChild(row);
+        });
+
+        multiDayEventListEl.querySelectorAll('.del-multi-event-btn').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                const id = e.target.getAttribute('data-id');
+                if (confirm("確定要刪除這筆跨天日程嗎？")) {
+                    try {
+                        await deleteDoc(doc(db, "calendarEvents", id));
+                    } catch (err) {
+                        console.error("刪除跨天日程失敗：", err);
+                    }
+                }
+            });
+        });
+    }
+
+    if (addMultiDayEventBtn) {
+        addMultiDayEventBtn.addEventListener('click', async () => {
+            const title = (eventTitleInput?.value || "").trim();
+            const startDate = eventStartInput?.value || "";
+            const endDate = eventEndInput?.value || "";
+            const color = eventColorPicker?.value || "#3182ce";
+
+            if (!title) {
+                alert("請輸入日程名稱（例如：12/7-10 出國）！");
+                return;
+            }
+            if (!startDate || !endDate) {
+                alert("請選擇開始日期與結束日期！");
+                return;
+            }
+            if (endDate < startDate) {
+                alert("結束日期不能早於開始日期！");
+                return;
+            }
+
+            try {
+                await addDoc(collection(db, "calendarEvents"), {
+                    title,
+                    startDate,
+                    endDate,
+                    color,
+                    createdAt: new Date().toISOString()
+                });
+                if (eventTitleInput) eventTitleInput.value = "";
+                alert(`已新增跨天日程：${title}（${startDate} ~ ${endDate}）`);
+            } catch (err) {
+                console.error("新增跨天日程失敗：", err);
+                alert("新增跨天日程失敗，請檢查主控台。");
+            }
+        });
+    }
+
+    // 還原先前同分頁已驗證的管理員狀態（若已逾時 5 分鐘則自動登出）
+    if (sessionStorage.getItem(ADMIN_AUTH_KEY) === 'true') {
+        const lastActive = Number(sessionStorage.getItem(ADMIN_LAST_ACTIVE_KEY) || '0');
+        if (lastActive && (Date.now() - lastActive) >= IDLE_TIMEOUT_MS) {
+            applyAdminState(false, false, false);
+        } else {
+            applyAdminState(true, false, true);
+        }
     }
     renderRightSlots(selectedDate);
 
@@ -351,19 +596,32 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderRightSlots(dateStr) {
         const titleEl = document.getElementById('selected-date-title');
         const container = document.getElementById('slots-container');
-
+        
         if (titleEl) titleEl.textContent = `${dateStr} 時段狀況`;
         if (!container) return;
         container.innerHTML = '';
 
+        const activeEventsForDay = allCalendarEvents.filter(
+            ev => ev.startDate <= dateStr && dateStr <= ev.endDate
+        );
+        if (activeEventsForDay.length > 0) {
+            const banner = document.createElement('div');
+            const firstColor = activeEventsForDay[0].color || '#3182ce';
+            banner.style.cssText = `grid-column: 1 / -1; background: #f7fafc; border-left: 4px solid ${firstColor}; color: #2d3748; padding: 8px 12px; border-radius: 6px; font-size: 0.88rem; font-weight: 600; margin-bottom: 6px;`;
+            banner.textContent = `🗓️ 跨天日程：${activeEventsForDay.map(e => `${e.title}（${e.startDate} ~ ${e.endDate}）`).join('、')}`;
+            container.appendChild(banner);
+        }
+
         if (fullBookingDates.has(dateStr)) {
-            container.innerHTML = `
-                <div class="full-booking-notice">
-                    <p style="color: #e53e3e; font-weight: bold; font-size: 1.1rem; margin-bottom: 8px;">🔒 當天為【全天包場】</p>
-                    <p style="color: #718096; font-size: 0.85rem;">暫不開放單時段預約。</p>
-                    ${isAdmin ? `<button id="cancel-full-booking-btn" class="submit-btn" style="background:#e53e3e; margin-top:12px;">取消此日全包場</button>` : ''}
-                </div>
+            const fullNotice = document.createElement('div');
+            fullNotice.className = 'full-booking-notice';
+            fullNotice.style.gridColumn = '1 / -1';
+            fullNotice.innerHTML = `
+                <p style="color: #e53e3e; font-weight: bold; font-size: 1.1rem; margin-bottom: 8px;">🔒 當天為【全天包場】</p>
+                <p style="color: #718096; font-size: 0.85rem;">暫不開放單時段預約。</p>
+                ${isAdmin ? `<button id="cancel-full-booking-btn" class="submit-btn" style="background:#e53e3e; margin-top:12px;">取消此日全包場</button>` : ''}
             `;
+            container.appendChild(fullNotice);
 
             if (isAdmin) {
                 const cancelBtn = document.getElementById('cancel-full-booking-btn');
@@ -390,7 +648,11 @@ document.addEventListener('DOMContentLoaded', () => {
         const slots = [...(allScheduleData[dateStr] || [])];
 
         if (slots.length === 0) {
-            container.innerHTML = `<p class="placeholder-text">當天未排定任何時段</p>`;
+            const emptyMsg = document.createElement('p');
+            emptyMsg.className = 'placeholder-text';
+            emptyMsg.style.gridColumn = '1 / -1';
+            emptyMsg.textContent = '當天未排定任何時段';
+            container.appendChild(emptyMsg);
             return;
         }
 
@@ -418,7 +680,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const card = document.createElement('div');
             const isAvail = slot.isAvailable;
             card.className = `slot-card ${isAvail ? 'available' : 'booked'} clickable`;
-
+            
             const isBlocked = !isAvail && (slot.studentName === "不開放" || slot.lessonType === "不開放");
 
             let statusText = '可預約';
@@ -426,11 +688,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (isBlocked) {
                     statusText = '全場不開放';
                 } else if (isAdmin) {
-                    // 管理員登入後顯示完整學生全名
                     const typeTag = slot.lessonType ? `[${slot.lessonType}] ` : '';
                     statusText = slot.studentName ? `已預約 ${typeTag}(${slot.studentName})` : '已預約';
                 } else {
-                    // 一般訪客顯示遮罩姓名
                     const typeTag = slot.lessonType ? `[${slot.lessonType}] ` : '';
                     statusText = slot.studentName ? `${typeTag}${maskName(slot.studentName)}` : '已預約';
                 }
@@ -458,14 +718,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     currentBookingSlotId = slot.id;
                     modalSlotInfo.textContent = `日期：${dateStr} ｜ 時段：${slot.time}`;
-
+                    
                     if (bookingTypeSelect) {
                         bookingTypeSelect.selectedIndex = 0;
                         renderStudentNameInputs(bookingTypeSelect.value);
                     } else {
                         renderStudentNameInputs('1v1');
                     }
-
+                    
                     bookingModal.classList.remove('hidden');
                 } else {
                     if (isAvail) {
@@ -474,7 +734,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     currentBookingSlotId = slot.id;
                     adminModalSlotInfo.textContent = `日期：${dateStr} ｜ 時段：${slot.time} ${slot.lessonType ? `(${slot.lessonType})` : ''}`;
-
+                    
                     adminBookingList.innerHTML = `
                         <div style="display: flex; flex-direction: column; gap: 10px; padding: 12px; background: #f7fafc; border-radius: 8px;">
                             <div style="display: flex; align-items: center; gap: 8px;">
@@ -519,21 +779,18 @@ document.addEventListener('DOMContentLoaded', () => {
                             if (ev.target.checked) {
                                 if (confirm(`確定要解除此時段的鎖定並重新釋出為可預約嗎？`)) {
                                     try {
-                                        // 1. 取得該時段的原始日期、時間與學員名單
-                                        let targetDateStr = dateStr;
-                                        let targetTimeStr = slot.time || "";
+                                        const targetDateStr = dateStr;
+                                        const targetTimeStr = slot.time || "";
                                         const rawNames = (slot.studentName && slot.studentName !== "不開放")
                                             ? String(slot.studentName).split('、').map(n => n.trim()).filter(n => n !== "")
                                             : [];
 
-                                        // 2. 釋出排程時段
                                         await updateDoc(doc(db, "schedule", currentBookingSlotId), {
                                             isAvailable: true,
                                             studentName: "",
                                             lessonType: ""
                                         });
 
-                                        // 3. 同步刪除對應日期與時段的上課紀錄
                                         if (rawNames.length > 0 && targetDateStr && targetTimeStr) {
                                             const logsSnap = await getDocs(
                                                 query(
@@ -557,7 +814,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                         }
 
                                         adminBookingModal.classList.add('hidden');
-                                        alert("已成功解除鎖定、釋出時段，並同步移除對應上課紀錄！");
+                                        alert("已成功解除鎖定並釋出時段！");
                                     } catch (err) {
                                         console.error("釋出時段失敗：", err);
                                         alert("釋出失敗，請檢查主控台。");
@@ -593,7 +850,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     delBtn.addEventListener('click', async (e) => {
                         e.stopPropagation();
                         if (confirm(`確定要刪除 ${slot.time} 時段嗎？`)) {
-                            try { await deleteDoc(doc(db, "schedule", slot.id)); }
+                            try { await deleteDoc(doc(db, "schedule", slot.id)); } 
                             catch (err) { console.error(err); }
                         }
                     });
@@ -726,7 +983,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (bookingForm) {
         bookingForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-
+            
             const allInputs = Array.from(document.querySelectorAll('.booking-student-name-item'));
             const requiredInputs = allInputs.filter(input => input.required);
             const isMissingRequired = requiredInputs.some(input => input.value.trim() === "");
@@ -736,7 +993,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 .filter(name => name !== "");
 
             const lessonType = bookingTypeSelect ? bookingTypeSelect.value : "1v1";
-
+            
             if (isMissingRequired || names.length === 0 || !currentBookingSlotId) {
                 alert("請完整填寫必填的學員姓名！");
                 return;
@@ -764,7 +1021,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     lessonType: lessonType
                 });
 
-                // 針對每位預約學員自動確認學員名單並新增該日上課紀錄
                 for (const singleName of names) {
                     const cleanName = singleName.trim();
                     if (!cleanName) continue;
@@ -776,6 +1032,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         if (studentSnap.empty) {
                             await addDoc(collection(db, "students"), {
                                 name: cleanName,
+                                tag: "",
                                 level: "",
                                 contact: "",
                                 note: "由預約系統自動建立",
@@ -800,7 +1057,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 try {
                     const DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1570461741995917352/gdHO5nE9_leWt1viBpDxAKE1lAzg67I7UiosB9uQ5d_T7g2588qYNc6F3_CNw7-CRyM2";
                     const message = `🔔 **【新預約通知】**\n🏷️ **課程類型**：\`${lessonType}\`\n👤 **學員姓名**：${combinedStudentNames}\n⏰ **${targetSlotInfo}**`;
-
+                    
                     await fetch(DISCORD_WEBHOOK_URL, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json; charset=utf-8' },
@@ -812,7 +1069,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 bookingModal.classList.add('hidden');
                 alert(`預約成功！`);
-
+                
             } catch (err) {
                 console.error("預約寫入失敗：", err);
                 alert("預約失敗，請稍後再試。");
@@ -832,12 +1089,12 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!isAdmin) {
                 const pwd = prompt("請輸入管理者密碼：");
                 if (pwd === "101010") {
-                    applyAdminState(true, true);
+                    applyAdminState(true, true, true);
                 } else if (pwd !== null) {
                     alert("密碼錯誤！");
                 }
             } else {
-                applyAdminState(false, true);
+                applyAdminState(false, true, false);
             }
         });
     }
@@ -1195,6 +1452,16 @@ document.addEventListener('DOMContentLoaded', () => {
             if (data.date) fullBookingDates.add(data.date);
         });
         refreshAllDots();
+        renderRightSlots(selectedDate);
+    });
+
+    onSnapshot(collection(db, "calendarEvents"), (snapshot) => {
+        allCalendarEvents = [];
+        snapshot.forEach((docSnap) => {
+            allCalendarEvents.push({ id: docSnap.id, ...docSnap.data() });
+        });
+        syncFullCalendarEvents();
+        renderAdminMultiDayList();
         renderRightSlots(selectedDate);
     });
 });
