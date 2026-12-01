@@ -23,6 +23,10 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 分鐘逾時登出
+const ADMIN_AUTH_KEY = 'skatingAdminAuth';
+const ADMIN_LAST_ACTIVE_KEY = 'skatingAdminLastActive';
+
 function getLocalTodayString() {
     const now = new Date();
     const y = now.getFullYear();
@@ -40,12 +44,45 @@ function autoResizeTextarea(textarea) {
 document.addEventListener('DOMContentLoaded', () => {
     const appContainer = document.getElementById('students-app');
 
-    // 檢查管理員登入狀態
-    let authed = sessionStorage.getItem('skatingAdminAuth') === 'true';
+    let idleTimerId = null;
+
+    function forceLogoutAndRedirect(showMessage = false) {
+        if (idleTimerId) {
+            clearTimeout(idleTimerId);
+            idleTimerId = null;
+        }
+        sessionStorage.setItem(ADMIN_AUTH_KEY, 'false');
+        sessionStorage.removeItem(ADMIN_LAST_ACTIVE_KEY);
+        if (showMessage) {
+            alert("您已閒置超過 5 分鐘，系統已自動登出，將返回預約頁面。");
+        }
+        window.location.href = 'index.html';
+    }
+
+    function resetIdleTimer() {
+        if (idleTimerId) {
+            clearTimeout(idleTimerId);
+        }
+        sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
+        idleTimerId = setTimeout(() => {
+            forceLogoutAndRedirect(true);
+        }, IDLE_TIMEOUT_MS);
+    }
+
+    // 檢查管理員登入狀態與是否已逾時
+    let authed = sessionStorage.getItem(ADMIN_AUTH_KEY) === 'true';
+    const lastActive = Number(sessionStorage.getItem(ADMIN_LAST_ACTIVE_KEY) || '0');
+    if (authed && lastActive && (Date.now() - lastActive) >= IDLE_TIMEOUT_MS) {
+        authed = false;
+        sessionStorage.setItem(ADMIN_AUTH_KEY, 'false');
+        sessionStorage.removeItem(ADMIN_LAST_ACTIVE_KEY);
+    }
+
     if (!authed) {
         const pwd = prompt("請先輸入管理者密碼以使用學員管理系統：");
         if (pwd === "101010") {
-            sessionStorage.setItem('skatingAdminAuth', 'true');
+            sessionStorage.setItem(ADMIN_AUTH_KEY, 'true');
+            sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
             authed = true;
         } else {
             alert("未通過管理員驗證，將返回預約頁面。");
@@ -55,13 +92,36 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     appContainer.classList.remove('hidden');
+    resetIdleTimer();
+
+    ['pointerdown', 'keydown', 'scroll', 'touchstart', 'wheel'].forEach(evtName => {
+        window.addEventListener(evtName, resetIdleTimer, { passive: true });
+    });
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            const latestActive = Number(sessionStorage.getItem(ADMIN_LAST_ACTIVE_KEY) || '0');
+            if (latestActive && (Date.now() - latestActive) >= IDLE_TIMEOUT_MS) {
+                forceLogoutAndRedirect(true);
+            } else {
+                resetIdleTimer();
+            }
+        }
+    });
 
     // 導覽按鈕
     document.getElementById('back-home-btn')?.addEventListener('click', () => {
+        sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
         window.location.href = 'index.html';
     });
     document.getElementById('go-products-btn')?.addEventListener('click', () => {
+        sessionStorage.setItem(ADMIN_LAST_ACTIVE_KEY, String(Date.now()));
         window.location.href = 'products.html';
+    });
+
+    // ====== [新增區塊：直接登出按鈕] ======
+    document.getElementById('logout-btn')?.addEventListener('click', () => {
+        forceLogoutAndRedirect(false);
     });
 
     // 一鍵匯入既有預約學員與紀錄
@@ -85,7 +145,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (name) existingStudentNames.add(name);
             });
 
-            // 以「姓名 + 日期 + 時段」作為去重鍵值
             const existingLogKeys = new Set();
             existingLogsSnap.forEach(docSnap => {
                 const d = docSnap.data();
@@ -292,6 +351,16 @@ document.addEventListener('DOMContentLoaded', () => {
         const uniqueList = Array.from(uniqueMap.values());
         refreshTagOptions(uniqueList);
 
+        // ====== [新增/修改區塊 START：依最新上課紀錄日期將學員排到最前方] ======
+        const latestLogDateMap = new Map();
+        allLogsData.forEach(l => {
+            if (!l.studentName || !l.date || l.date > currentToday) return;
+            const prevDate = latestLogDateMap.get(l.studentName);
+            if (!prevDate || l.date > prevDate) {
+                latestLogDateMap.set(l.studentName, l.date);
+            }
+        });
+
         const activeTag = studentTagFilter?.value || selectedTag;
         const list = uniqueList
             .filter(s => {
@@ -300,7 +369,22 @@ document.addEventListener('DOMContentLoaded', () => {
                 const matchName = !keyword || s.name.toLowerCase().includes(keyword);
                 return matchTag && matchName;
             })
-            .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'));
+            .sort((a, b) => {
+                const dateA = latestLogDateMap.get(a.name) || '';
+                const dateB = latestLogDateMap.get(b.name) || '';
+
+                // 兩者都有最新紀錄日期時，日期較新的排在前面
+                if (dateA && dateB && dateA !== dateB) {
+                    return dateB.localeCompare(dateA);
+                }
+                // 有紀錄日期的排在沒有紀錄日期的前面
+                if (dateA && !dateB) return -1;
+                if (!dateA && dateB) return 1;
+
+                // 日期相同或皆無紀錄時，依姓名排序
+                return a.name.localeCompare(b.name, 'zh-Hant');
+            });
+        // ====== [新增/修改區塊 END] ======
 
         if (list.length === 0) {
             studentListEl.innerHTML = `<p class="empty-tip">尚無符合的學員資料</p>`;
@@ -308,7 +392,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         list.forEach(s => {
-            // 只計算包含當天及過去（date <= currentToday）的上課紀錄筆數
             const logCount = allLogsData.filter(
                 l => l.studentName === s.name && l.date && l.date <= currentToday
             ).length;
@@ -425,7 +508,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const currentToday = getLocalTodayString();
 
-        // 只顯示包含當天及過去（date <= currentToday）的課程紀錄，未來日期先隱藏
         const logs = allLogsData
             .filter(l => l.studentName === selectedStudentName && l.date && l.date <= currentToday)
             .sort((a, b) => b.date.localeCompare(a.date) || (b.time || "").localeCompare(a.time || ""));
@@ -456,7 +538,6 @@ document.addEventListener('DOMContentLoaded', () => {
             lessonLogsContainer.appendChild(card);
         });
 
-        // 讓每筆上課情形輸入框依內容自動撐開，完整顯示所有文字
         lessonLogsContainer.querySelectorAll('.log-content-input').forEach(textarea => {
             autoResizeTextarea(textarea);
             textarea.addEventListener('input', () => autoResizeTextarea(textarea));
@@ -515,3 +596,4 @@ document.addEventListener('DOMContentLoaded', () => {
         renderLessonLogs();
     });
 });
+
