@@ -1,4 +1,4 @@
-// app.js - 完整最終整合版（含完整區間不開放時段、團體課、姓名隱私遮罩、薪資CSV匯出、學員上課紀錄自動同步、5分鐘閒置逾時登出、跨天日程自選顏色）
+// app.js - 完整最終整合版（含完整區間不開放時段、團體課、姓名隱私遮罩、薪資CSV匯出、學員上課紀錄自動同步、5分鐘閒置逾時登出、跨天日程自選顏色與外框置中）
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import { 
     getFirestore, 
@@ -341,7 +341,7 @@ document.addEventListener('DOMContentLoaded', () => {
         inputDate.value = selectedDate;
     }
 
-    // 初始化 FullCalendar 迷你月曆
+    // 初始化 FullCalendar 迷你月曆（跨天日程改為外框＋文字置中）
     const calendar = new FullCalendar.Calendar(calendarEl, {
         initialView: 'dayGridMonth',
         headerToolbar: {
@@ -372,13 +372,40 @@ document.addEventListener('DOMContentLoaded', () => {
             const dateStr = `${year}-${month}-${day}`;
             
             renderCellDots(info.el, dateStr);
+        },
+        eventDidMount: function(info) {
+            if (info.event.classNames.includes('custom-outline-event')) {
+                const c = info.event.extendedProps.outlineColor || info.event.borderColor || '#3182ce';
+                info.el.style.setProperty('background-color', '#ffffff', 'important');
+                info.el.style.setProperty('border-width', '1.5px', 'important');
+                info.el.style.setProperty('border-style', 'solid', 'important');
+                info.el.style.setProperty('border-color', c, 'important');
+                info.el.style.setProperty('border-radius', '6px', 'important');
+                info.el.style.setProperty('color', c, 'important');
+                info.el.style.setProperty('font-weight', '600', 'important');
+
+                const mainEl = info.el.querySelector('.fc-event-main');
+                if (mainEl) {
+                    mainEl.style.display = 'flex';
+                    mainEl.style.alignItems = 'center';
+                    mainEl.style.justifyContent = 'center';
+                    mainEl.style.width = '100%';
+                    mainEl.style.textAlign = 'center';
+                }
+
+                const titleEl = info.el.querySelector('.fc-event-title');
+                if (titleEl) {
+                    titleEl.style.width = '100%';
+                    titleEl.style.textAlign = 'center';
+                }
+            }
         }
     });
 
     calendar.render();
 
     // ==========================================
-    // 跨天日程設定（支援自選顏色）與 FullCalendar 連動
+    // 跨天日程設定（支援自選顏色、外框置中）與 FullCalendar 連動
     // ==========================================
     let calendarEventSource = null;
     const presetColors = [
@@ -411,7 +438,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
                 <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                     <div style="display: flex; align-items: center; gap: 6px;">
-                        <span style="font-size: 0.82rem; color: #4a5568;">標籤顏色：</span>
+                        <span style="font-size: 0.82rem; color: #4a5568;">外框顏色：</span>
                         <input type="color" id="event-color-picker" value="#3182ce" style="width: 34px; height: 28px; padding: 0; border: 1px solid #cbd5e0; border-radius: 4px; cursor: pointer; background: #fff;">
                     </div>
                     <div id="event-color-swatches" style="display: flex; gap: 5px; align-items: center;">
@@ -453,9 +480,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 start: ev.startDate,
                 end: addDaysToDateString(ev.endDate, 1),
                 allDay: true,
-                backgroundColor: color,
+                classNames: ['custom-outline-event'],
+                backgroundColor: '#ffffff',
                 borderColor: color,
-                textColor: '#ffffff'
+                textColor: color,
+                extendedProps: {
+                    outlineColor: color
+                }
             };
         });
 
@@ -607,7 +638,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (activeEventsForDay.length > 0) {
             const banner = document.createElement('div');
             const firstColor = activeEventsForDay[0].color || '#3182ce';
-            banner.style.cssText = `grid-column: 1 / -1; background: #f7fafc; border-left: 4px solid ${firstColor}; color: #2d3748; padding: 8px 12px; border-radius: 6px; font-size: 0.88rem; font-weight: 600; margin-bottom: 6px;`;
+            banner.style.cssText = `grid-column: 1 / -1; background: #ffffff; border: 1.5px solid ${firstColor}; color: ${firstColor}; padding: 8px 12px; border-radius: 6px; font-size: 0.88rem; font-weight: 600; margin-bottom: 6px; text-align: center;`;
             banner.textContent = `🗓️ 跨天日程：${activeEventsForDay.map(e => `${e.title}（${e.startDate} ~ ${e.endDate}）`).join('、')}`;
             container.appendChild(banner);
         }
